@@ -97,7 +97,7 @@ const RULES={
   EE:{shopHours:[[0,6,10,22]]},
   LV:{shopHours:[[0,6,8,22]]}
 };
-const SERVERS=['https://overpass-api.de/api/interpreter','https://overpass.kumi.systems/api/interpreter','https://maps.mail.ru/osm/tools/overpass/api/interpreter'];
+const SERVERS=['https://overpass-api.de/api/interpreter','https://overpass.kumi.systems/api/interpreter','https://maps.mail.ru/osm/tools/overpass/api/interpreter','https://overpass.private.coffee/api/interpreter'];
 const $=i=>document.getElementById(i);
 let cat=CATS[0],me=null,heading=null,places=[],target=null,lastFetch=null,unit='M',busy=false,shown=0,country=null;
 try{const s=localStorage.getItem('bc_cat2');if(s)cat=CATS.find(c=>c.id===s)||cat;const u=localStorage.getItem('bc_unit');if(u)unit=u}catch(e){}
@@ -155,15 +155,15 @@ function inShopHours(rule,now){
 
 async function overpass(q){
   const body='data='+encodeURIComponent(q);
-  for(const s of SERVERS){
+  const one=s=>new Promise(async(ok,bad)=>{
+    const ctl=new AbortController(),to=setTimeout(()=>ctl.abort(),30000);
     try{
-      const ctl=new AbortController(),to=setTimeout(()=>ctl.abort(),18000);
       const res=await fetch(s,{method:'POST',body,headers:{'Content-Type':'application/x-www-form-urlencoded'},signal:ctl.signal});
-      clearTimeout(to);
-      if(res.ok)return await res.json();
-    }catch(e){}
-  }
-  throw new Error('net');
+      const j=await res.json();clearTimeout(to);
+      if(res.ok&&Array.isArray(j.elements)&&!j.remark?.includes('error'))ok(j);else bad();
+    }catch(e){clearTimeout(to);bad()}
+  });
+  try{return await Promise.any(SERVERS.map(one))}catch(e){throw new Error('net')}
 }
 async function getCountry(){
   try{
@@ -180,10 +180,15 @@ function typeOf(tags){
   return null;
 }
 async function fetchPlaces(r,types){
+  const key='bc_'+types.join('.')+'_'+r+'_'+me.lat.toFixed(3)+'_'+me.lon.toFixed(3);
+  try{const c=JSON.parse(localStorage.getItem(key)||'null');if(c&&Date.now()-c.t<6*3600e3)return c.p}catch(e){}
   const parts=types.flatMap(t=>TYPES[t].q).map(k=>{const [a,b]=k.split('=');return `nwr["${a}"="${b}"](around:${r},${me.lat},${me.lon});`}).join('');
   const j=await overpass(`[out:json][timeout:25];(${parts});out center 150;`);
-  return j.elements.map(e=>({lat:e.lat??e.center?.lat,lon:e.lon??e.center?.lon,tags:e.tags||{}})).filter(p=>p.lat!=null).map(p=>(p.type=typeOf(p.tags),p));
+  const p=j.elements.map(e=>({lat:e.lat??e.center?.lat,lon:e.lon??e.center?.lon,tags:e.tags||{}})).filter(p=>p.lat!=null).map(p=>(p.type=typeOf(p.tags),p));
+  try{for(const k of Object.keys(localStorage))if(k.startsWith('bc_')&&k!=='bc_cat2'&&k!=='bc_unit'&&Math.random()<.2)localStorage.removeItem(k);localStorage.setItem(key,JSON.stringify({t:Date.now(),p}))}catch(e){}
+  return p;
 }
+let tries=0;
 async function load(){
   if(!me||busy)return;busy=true;msg('Searching…');
   try{
@@ -191,10 +196,10 @@ async function load(){
     const types=activeTypes();
     if(!types.length){places=[];msg(RULES[country]?.note||'Not sold here.');busy=false;pick();return}
     let res=[];
-    for(const r of [700,2000,6000,20000]){res=await fetchPlaces(r,types);if(valid(res).length)break}
-    places=res;lastFetch={...me};
+    for(const r of [2500,15000]){res=await fetchPlaces(r,types);if(valid(res).length)break}
+    places=res;lastFetch={...me};tries=0;
     msg(valid(places).length?'':'Nothing open nearby right now.');
-  }catch(e){msg('No connection to map data. Retrying…');setTimeout(()=>{busy=false;load()},6000);return}
+  }catch(e){tries++;msg('Map servers busy, retrying…');setTimeout(()=>{busy=false;load()},Math.min(60000,5000*tries));return}
   busy=false;pick();
 }
 /* drop places that are closed now, or can't sell booze right now by law */
