@@ -257,9 +257,9 @@ function draw(){
 let targetRot=null,shownRot=null;
 function tick(){
   if(targetRot!=null){
-    if(shownRot==null)shownRot=targetRot;
+    let first=false;if(shownRot==null){shownRot=targetRot;first=true}
     const d=((targetRot-shownRot)%360+540)%360-180;
-    if(Math.abs(d)>0.1){shownRot+=d*0.12;$('needle').style.transform=`rotate(${shownRot}deg)`}
+    if(first||Math.abs(d)>0.1){shownRot+=d*0.12;$('needle').style.transform=`rotate(${shownRot}deg)`}
   }
   requestAnimationFrame(tick);
 }
