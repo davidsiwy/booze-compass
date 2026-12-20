@@ -91,7 +91,8 @@ const TYPES={
   fuel:{label:'Gas station',q:['amenity=fuel']},
   conv:{label:'Corner shop',q:['shop=convenience','shop=kiosk']},
   super:{label:'Supermarket',q:['shop=supermarket']},
-  bar:{label:'Bar / pub',q:['amenity=bar','amenity=pub']},
+  bar:{label:'Bar / pub',q:['amenity=bar','amenity=pub','amenity=nightclub','amenity=biergarten']},
+  rest:{label:'Restaurant',q:['amenity=restaurant']},
   atm:{label:'ATM',q:['amenity=atm']}
 };
 const CATS=[
@@ -100,12 +101,13 @@ const CATS=[
   {id:'fuel',name:'Gas station',types:['fuel']},
   {id:'late',name:'Corner shop / späti',types:['conv']},
   {id:'bar',name:'Bar / pub',types:['bar']},
+  {id:'barrest',name:'Bar + restaurant',types:['bar','rest']},
   {id:'atm',name:'ATM',types:['atm']}
 ];
 /* country rules: where shops can't sell (or only weak beer / limited hours) */
 const RULES={
-  SE:{only:['alcohol','bar'],note:'Sweden: only Systembolaget sells real booze'},
-  IS:{only:['alcohol','bar'],note:'Iceland: only Vínbúðin sells booze'},
+  SE:{only:['alcohol','bar','rest'],note:'Sweden: only Systembolaget sells real booze'},
+  IS:{only:['alcohol','bar','rest'],note:'Iceland: only Vínbúðin sells booze'},
   NO:{shopHours:[[1,5,8,20],[6,6,8,18]],note:'Norway: shops sell beer only, wine and spirits at Vinmonopolet'},
   FI:{shopHours:[[0,6,9,21]],note:'Finland: shops sell beer and wine, spirits at Alko'},
   TR:{shopHours:[[0,6,6,22]]},
@@ -288,7 +290,7 @@ function reveal(keep){
   shown=1;el.classList.add('on');
   const tg=target.tags,kind=TYPES[target.type]?.label||'',name=tg.name||tg.brand||kind,addr=[tg['addr:street'],tg['addr:housenumber']].filter(Boolean).join(' ');
   const st=target.open===true?'<span style="color:#3ddc84">Open now</span>':'<span style="color:#8a8a8a">Hours unknown</span>';
-  const note=RULES[country]?.note&&target.type!=='alcohol'&&target.type!=='bar'&&target.type!=='atm'?`<br><span style="color:#8a8a8a;font-size:13px">${esc(RULES[country].note)}</span>`:'';
+  const note=RULES[country]?.note&&target.type!=='alcohol'&&target.type!=='bar'&&target.type!=='rest'&&target.type!=='atm'?`<br><span style="color:#8a8a8a;font-size:13px">${esc(RULES[country].note)}</span>`:'';
   const ios=/iP(hone|ad|od)/.test(navigator.userAgent);
   const url=ios?`https://maps.apple.com/?daddr=${target.lat},${target.lon}&dirflg=w`:`https://www.google.com/maps/dir/?api=1&destination=${target.lat},${target.lon}&travelmode=walking`;
   el.innerHTML=`<b>${esc(name)}</b> <span style="color:#8a8a8a">· ${esc(kind)}</span>${addr?'<br>'+esc(addr):''}<br>${st}${tg.opening_hours?` <span style="color:#8a8a8a;font-size:13px">${esc(tg.opening_hours)}</span>`:''}${note}<br><a href="${url}" target="_blank" rel="noopener">Directions →</a>`;
