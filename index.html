@@ -97,7 +97,7 @@ const RULES={
   EE:{shopHours:[[0,6,10,22]]},
   LV:{shopHours:[[0,6,8,22]]}
 };
-const SERVERS=['https://overpass-api.de/api/interpreter','https://overpass.kumi.systems/api/interpreter','https://maps.mail.ru/osm/tools/overpass/api/interpreter','https://overpass.private.coffee/api/interpreter'];
+const SERVERS=['https://maps.mail.ru/osm/tools/overpass/api/interpreter','https://overpass-api.de/api/interpreter','https://overpass.kumi.systems/api/interpreter','https://overpass.private.coffee/api/interpreter'];
 const $=i=>document.getElementById(i);
 let cat=CATS[0],me=null,heading=null,places=[],target=null,lastFetch=null,unit='M',busy=false,shown=0,country=null;
 try{const s=localStorage.getItem('bc_cat2');if(s)cat=CATS.find(c=>c.id===s)||cat;const u=localStorage.getItem('bc_unit');if(u)unit=u}catch(e){}
@@ -165,12 +165,9 @@ async function overpass(q){
   });
   try{return await Promise.any(SERVERS.map(one))}catch(e){throw new Error('net')}
 }
-async function getCountry(){
-  try{
-    const j=await overpass(`[out:json][timeout:15];is_in(${me.lat},${me.lon})->.a;area.a["admin_level"="2"]["ISO3166-1"];out tags;`);
-    country=j.elements[0]?.tags['ISO3166-1']||null;
-  }catch(e){}
-}
+/* country from the phone's time zone: instant, no network */
+const TZ={'Europe/Stockholm':'SE','Europe/Oslo':'NO','Europe/Helsinki':'FI','Atlantic/Reykjavik':'IS','Europe/Istanbul':'TR','Europe/Vilnius':'LT','Europe/Tallinn':'EE','Europe/Riga':'LV'};
+try{country=TZ[Intl.DateTimeFormat().resolvedOptions().timeZone]||null}catch(e){}
 function activeTypes(){
   const r=RULES[country];
   return r&&r.only?cat.types.filter(x=>r.only.includes(x)):cat.types;
@@ -179,27 +176,52 @@ function typeOf(tags){
   for(const [k,v] of Object.entries(TYPES))for(const q of v.q){const [a,b]=q.split('=');if(tags[a]===b)return k}
   return null;
 }
-async function fetchPlaces(r,types){
-  const key='bc_'+types.join('.')+'_'+r+'_'+me.lat.toFixed(3)+'_'+me.lon.toFixed(3);
-  try{const c=JSON.parse(localStorage.getItem(key)||'null');if(c&&Date.now()-c.t<6*3600e3)return c.p}catch(e){}
-  const parts=types.flatMap(t=>TYPES[t].q).map(k=>{const [a,b]=k.split('=');return `nwr["${a}"="${b}"](around:${r},${me.lat},${me.lon});`}).join('');
-  const j=await overpass(`[out:json][timeout:25];(${parts});out center 150;`);
-  const p=j.elements.map(e=>({lat:e.lat??e.center?.lat,lon:e.lon??e.center?.lon,tags:e.tags||{}})).filter(p=>p.lat!=null).map(p=>(p.type=typeOf(p.tags),p));
-  try{for(const k of Object.keys(localStorage))if(k.startsWith('bc_')&&k!=='bc_cat2'&&k!=='bc_unit'&&Math.random()<.2)localStorage.removeItem(k);localStorage.setItem(key,JSON.stringify({t:Date.now(),p}))}catch(e){}
-  return p;
+const toPlace=p=>(p.type=typeOf(p.tags),p);
+const cacheKey=(src,r,types)=>'bc_'+src+'_'+types.join('.')+'_'+r+'_'+me.lat.toFixed(3)+'_'+me.lon.toFixed(3);
+function cget(k){try{const c=JSON.parse(localStorage.getItem(k)||'null');if(c&&Date.now()-c.t<6*3600e3)return c.p}catch(e){}return null}
+function cset(k,p){try{for(const x of Object.keys(localStorage))if(x.startsWith('bc_')&&x!=='bc_cat2'&&x!=='bc_unit'&&Math.random()<.2)localStorage.removeItem(x);localStorage.setItem(k,JSON.stringify({t:Date.now(),p}))}catch(e){}}
+/* fast: Photon (OSM based), no opening hours */
+async function photon(rKm,types){
+  const k=cacheKey('ph',rKm,types),c=cget(k);if(c)return c;
+  const tags=types.flatMap(t=>TYPES[t].q).map(q=>'&osm_tag='+q.replace('=',':')).join('');
+  const ctl=new AbortController(),to=setTimeout(()=>ctl.abort(),10000);
+  const res=await fetch(`https://photon.komoot.io/reverse?lat=${me.lat}&lon=${me.lon}&radius=${rKm}&limit=50${tags}`,{signal:ctl.signal});
+  clearTimeout(to);
+  const j=await res.json();
+  const p=(j.features||[]).map(f=>{const q=f.properties;return toPlace({lat:f.geometry.coordinates[1],lon:f.geometry.coordinates[0],tags:{name:q.name,[q.osm_key]:q.osm_value,'addr:street':q.street,'addr:housenumber':q.housenumber},cc:q.countrycode})});
+  cset(k,p);return p;
 }
-let tries=0;
+/* slow but rich: Overpass, has opening hours */
+async function overpassPlaces(r,types){
+  const k=cacheKey('op',r,types),c=cget(k);if(c)return c;
+  const parts=types.flatMap(t=>TYPES[t].q).map(q=>{const [a,b]=q.split('=');return `nwr["${a}"="${b}"](around:${r},${me.lat},${me.lon});`}).join('');
+  const j=await overpass(`[out:json][timeout:25];(${parts});out center 150;`);
+  const p=j.elements.map(e=>({lat:e.lat??e.center?.lat,lon:e.lon??e.center?.lon,tags:e.tags||{}})).filter(p=>p.lat!=null).map(toPlace);
+  cset(k,p);return p;
+}
+let tries=0,gen=0;
 async function load(){
   if(!me||busy)return;busy=true;msg('Searching…');
+  const g=++gen,at={...me};
+  const types=activeTypes();
+  if(!types.length){places=[];msg(RULES[country]?.note||'Not sold here.');busy=false;pick();return}
+  let rich=false;
+  /* slow source in the background; when it lands it replaces the fast one */
+  (async()=>{
+    for(const r of [2500,15000]){
+      try{const p=await overpassPlaces(r,types);if(g!==gen)return;if(valid(p).length||r===15000){if(p.length){places=p;rich=true;lastFetch=at;pick();msg('')}return}}catch(e){return}
+    }
+  })();
   try{
-    if(!country)await getCountry();
-    const types=activeTypes();
-    if(!types.length){places=[];msg(RULES[country]?.note||'Not sold here.');busy=false;pick();return}
     let res=[];
-    for(const r of [2500,15000]){res=await fetchPlaces(r,types);if(valid(res).length)break}
-    places=res;lastFetch={...me};tries=0;
-    msg(valid(places).length?'':'Nothing open nearby right now.');
-  }catch(e){tries++;msg('Map servers busy, retrying…');setTimeout(()=>{busy=false;load()},Math.min(60000,5000*tries));return}
+    for(const r of [3,20]){res=await photon(r,types);if(valid(res).length)break}
+    if(g!==gen)return;
+    if(!rich){places=res;lastFetch=at}
+    const cc=res.find(p=>p.cc)?.cc;if(cc&&!country&&RULES[cc]){country=cc;busy=false;load();return}
+    tries=0;msg(valid(places).length?'':'Nothing open nearby right now.');
+  }catch(e){
+    if(!rich){tries++;msg('Map servers busy, retrying…');setTimeout(()=>{busy=false;load()},Math.min(30000,3000*tries));return}
+  }
   busy=false;pick();
 }
 /* drop places that are closed now, or can't sell booze right now by law */
@@ -248,7 +270,7 @@ $('unit').parentElement.onclick=()=>{unit=unit==='M'?'FT':'M';try{localStorage.s
 
 function sheet(){$('sheet').innerHTML=CATS.map(c=>`<button data-id="${c.id}" class="${c===cat?'sel':''}">${c.name}</button>`).join('');$('sheet').classList.add('on')}
 $('change').onclick=sheet;
-$('sheet').onclick=e=>{const id=e.target.dataset?.id;if(!id)return;cat=CATS.find(c=>c.id===id);try{localStorage.setItem('bc_cat2',cat.id)}catch(e){}$('sheet').classList.remove('on');places=[];target=null;shown=0;$('reveal').classList.remove('on');$('reveal').textContent='TAP TO REVEAL';$('dist').textContent='…';draw();load()};
+$('sheet').onclick=e=>{const id=e.target.dataset?.id;if(!id)return;cat=CATS.find(c=>c.id===id);try{localStorage.setItem('bc_cat2',cat.id)}catch(e){}$('sheet').classList.remove('on');gen++;busy=false;places=[];target=null;shown=0;$('reveal').classList.remove('on');$('reveal').textContent='TAP TO REVEAL';$('dist').textContent='…';draw();load()};
 
 /* re-check opening hours every minute (closing time passes while you walk) */
 setInterval(pick,60000);
