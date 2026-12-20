@@ -29,7 +29,7 @@ body{display:flex;flex-direction:column;align-items:center;padding:calc(env(safe
 #stats{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;width:min(86vw,360px);margin-top:14px;background:var(--card);border-radius:8px;padding:10px 4px}
 #stats div{text-align:center}#stats small{display:block;font-size:10px;color:var(--dim);letter-spacing:.06em}#stats b{font-size:16px}
 #unit{color:var(--org)}
-#change{margin-top:auto;background:none;border:0;color:var(--dim);font:500 13px Archivo;padding:12px;cursor:pointer}
+
 #sheet{position:fixed;inset:auto 0 0 0;background:#111;border-radius:16px 16px 0 0;padding:18px 18px calc(env(safe-area-inset-bottom) + 18px);transform:translateY(110%);transition:transform .25s}
 #sheet.on{transform:none}
 #sheet button{display:block;width:100%;min-height:52px;margin:6px 0;border:0;border-radius:10px;background:#1c1c1c;color:var(--ink);font:500 17px Archivo;text-align:left;padding:0 16px}
@@ -39,6 +39,21 @@ body{display:flex;flex-direction:column;align-items:center;padding:calc(env(safe
 #start p{color:var(--dim);max-width:300px}
 #go{min-height:56px;padding:0 38px;border:0;border-radius:30px;background:var(--org);color:#000;font:800 18px Archivo}
 #msg{font-size:13px;color:var(--dim);margin-top:10px;min-height:18px;text-align:center}
+#nav{margin-top:auto;display:flex;gap:6px;justify-content:center;width:100%}
+#nav button{background:none;border:0;color:var(--dim);font:500 13px Archivo;padding:12px;cursor:pointer}
+#list{position:fixed;inset:0;background:var(--bg);overflow-y:auto;padding:calc(env(safe-area-inset-top) + 18px) 16px calc(env(safe-area-inset-bottom) + 18px);display:none}
+#list.on{display:block}
+#list header{display:flex;justify-content:space-between;align-items:center;margin-bottom:10px}
+#list h2{font-size:22px;font-weight:800}
+#list .x{background:#1c1c1c;border:0;color:var(--ink);border-radius:20px;min-height:40px;padding:0 16px;font:500 15px Archivo}
+#list .auto{width:100%;min-height:48px;border:0;border-radius:10px;background:#1c1c1c;color:var(--org);font:800 15px Archivo;margin-bottom:10px}
+.row{display:grid;grid-template-columns:34px 1fr auto;gap:12px;align-items:center;width:100%;background:none;border:0;border-bottom:1px solid #1a1a1a;color:var(--ink);text-align:left;padding:12px 2px;font:inherit}
+.row.sel{background:#1a120d}
+.row svg{width:30px;height:30px}
+.row b{display:block;font-size:16px;font-weight:800;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.row small{color:var(--dim);font-size:13px}
+.row .d{font-weight:800;font-size:17px}
+.op{color:#3ddc84}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
 </style>
 </head>
@@ -57,7 +72,8 @@ body{display:flex;flex-direction:column;align-items:center;padding:calc(env(safe
   <div><small>UNIT</small><b id="unit">M</b></div>
 </div>
 <div id="msg"></div>
-<button id="change">← CHANGE CATEGORY</button>
+<div id="nav"><button id="change">← CHANGE CATEGORY</button><button id="listbtn">LIST →</button></div>
+<div id="list"><header><h2 id="lt">Nearby</h2><button class="x" id="lclose">Close</button></header><button class="auto" id="lauto">Point to nearest automatically</button><div id="rows"></div></div>
 
 <div id="sheet"></div>
 
@@ -242,11 +258,12 @@ function pick(){
   if(!me||!v.length){target=null;$('dist').textContent=places.length?'—':(busy?'…':'—');if(shown)reveal(true);return}
   /* known open beats unknown hours unless unknown is much closer */
   let best=null,bd=1e12;for(const p of v){const d=dist(me,p)*(p.open===true?1:1.25);if(d<bd){bd=d;best=p}}
+  if(manual){const m=v.find(p=>same(p,manual));if(m)best=m;else manual=null}
   if(target!==best){target=best;if(shown)reveal(true)}
   draw();
 }
 function draw(){
-  $('cat').textContent=cat.name.toUpperCase();$('unit').textContent=unit;
+  $('cat').textContent=manual?'→ '+(manual.tags.name||TYPES[manual.type]?.label||'').toUpperCase():cat.name.toUpperCase();$('unit').textContent=unit;
   if(heading!=null)$('hd').textContent=Math.round(heading)+'°';
   if(!target||!me)return;
   const d=dist(me,target),b=bearing(me,target);
@@ -279,9 +296,36 @@ function reveal(keep){
 $('reveal').onclick=e=>{if(e.target.tagName==='A')return;reveal(false)};
 $('unit').parentElement.onclick=()=>{unit=unit==='M'?'FT':'M';try{localStorage.setItem('bc_unit',unit)}catch(e){}draw()};
 
+/* list of nearby places */
+let manual=null,listOpen=false;
+const same=(a,b)=>Math.abs(a.lat-b.lat)<2e-4&&Math.abs(a.lon-b.lon)<2e-4;
+const arrow=r=>`<svg viewBox="0 0 30 30"><g transform="rotate(${r} 15 15)"><polygon points="15,3 20,22 15,18 10,22" fill="#ff5a1f"/></g></svg>`;
+function renderList(){
+  if(!listOpen)return;
+  $('lt').textContent=cat.name;
+  if(!me){$('rows').innerHTML='<p style="color:#6d6d6d;padding:20px 0">Waiting for location…</p>';return}
+  const v=valid(places).map(p=>({p,d:dist(me,p),b:bearing(me,p)})).sort((a,b)=>a.d-b.d).slice(0,30);
+  if(!v.length){$('rows').innerHTML='<p style="color:#6d6d6d;padding:20px 0">'+(busy?'Searching…':'Nothing open nearby right now.')+'</p>';return}
+  $('rows').innerHTML=v.map(({p,d,b},i)=>{
+    const kind=TYPES[p.type]?.label||'',name=p.tags.name||p.tags.brand||kind;
+    const st=p.open===true?'<span class="op">Open</span>':'Hours unknown';
+    return `<button class="row${target&&same(p,target)?' sel':''}" data-i="${i}">${arrow(heading==null?b:b-heading)}<span><b>${esc(name)}</b><small>${esc(kind)} · ${st}</small></span><span class="d">${fmt(d)}</span></button>`;
+  }).join('');
+  $('rows').dataset.v=JSON.stringify(v.map(x=>[x.p.lat,x.p.lon]));
+}
+$('listbtn').onclick=()=>{listOpen=true;$('list').classList.add('on');renderList()};
+$('lclose').onclick=()=>{listOpen=false;$('list').classList.remove('on')};
+$('lauto').onclick=()=>{manual=null;listOpen=false;$('list').classList.remove('on');pick()};
+$('rows').onclick=e=>{
+  const r=e.target.closest('.row');if(!r)return;
+  const [lat,lon]=JSON.parse($('rows').dataset.v)[+r.dataset.i];
+  manual=valid(places).find(p=>same(p,{lat,lon}));
+  listOpen=false;$('list').classList.remove('on');pick();
+};
+setInterval(renderList,1500);
 function sheet(){$('sheet').innerHTML=CATS.map(c=>`<button data-id="${c.id}" class="${c===cat?'sel':''}">${c.name}</button>`).join('');$('sheet').classList.add('on')}
 $('change').onclick=sheet;
-$('sheet').onclick=e=>{const id=e.target.dataset?.id;if(!id)return;cat=CATS.find(c=>c.id===id);try{localStorage.setItem('bc_cat2',cat.id)}catch(e){}$('sheet').classList.remove('on');gen++;busy=false;places=[];target=null;shown=0;$('reveal').classList.remove('on');$('reveal').textContent='TAP TO REVEAL';$('dist').textContent='…';draw();load()};
+$('sheet').onclick=e=>{const id=e.target.dataset?.id;if(!id)return;cat=CATS.find(c=>c.id===id);try{localStorage.setItem('bc_cat2',cat.id)}catch(e){}$('sheet').classList.remove('on');manual=null;gen++;busy=false;places=[];target=null;shown=0;$('reveal').classList.remove('on');$('reveal').textContent='TAP TO REVEAL';$('dist').textContent='…';draw();load()};
 
 /* re-check opening hours every minute (closing time passes while you walk) */
 setInterval(pick,60000);
